@@ -92,10 +92,6 @@ const char PORTAL_HTML[] PROGMEM = R"rawliteral(
       <option value="0">极简天象时钟 (24h 昼夜渐变 + 流星)</option>
       <option value="1">像素小猫 · 时间小世界</option>
     </select>
-    <div class="row">
-      <span style="font-size:13px;">时钟页整点报时 (22:00-07:00 免打扰)</span>
-      <input type="checkbox" id="hchm" name="hchm" style="width:18px;height:18px;">
-    </div>
     <label>计时工作模式</label>
     <select id="schm" name="schm">
       <option value="0">自由翻转番茄钟</option>
@@ -133,7 +129,7 @@ async function loadData(){
   ssid.value=d.ssid||''; pass.value=d.pass||''; tz.value=d.tz;
   f1.value=d.f1; f2.value=d.f2; f3.value=d.f3; f4.value=d.f4;
   brk.value=d.brk; aoff.value=d.aoff; abrk.checked=!!d.abrk; thm.value=d.thm||0;
-  cthm.value=d.cthm||0; hchm.checked=(d.hchm!==0); schm.value=d.schm?1:0;
+  cthm.value=d.cthm||0; schm.value=d.schm?1:0;
   vol.value=d.vol; volVal.innerText=d.vol;
   bri.value=d.bri; briVal.innerText=d.bri;
   todayCnt.innerText=d.todayCnt; todayMin.innerText=d.todayMin;
@@ -149,7 +145,6 @@ async function saveCfg(e){
   e.preventDefault();
   const fd = new FormData(cfgForm);
   if(!abrk.checked) fd.append('abrk','0'); else fd.set('abrk','1');
-  if(!hchm.checked) fd.append('hchm','0'); else fd.set('hchm','1');
   const r = await fetch('/api/config',{method:'POST',body:new URLSearchParams(fd)});
   msg.innerText = r.ok ? '已保存并生效！' : '保存失败';
   return false;
@@ -349,7 +344,6 @@ void WebPortalManager::handleApiData() {
   json += "\"aoff\":" + String(config->data.autoScreenOffSec) + ",";
   json += "\"thm\":" + String(config->data.theme) + ",";
   json += "\"cthm\":" + String(config->data.clockTheme) + ",";
-  json += "\"hchm\":" + String(config->data.hourlyChime ? 1 : 0) + ",";
   json += "\"schm\":" + String(config->data.scheduleMode ? 1 : 0) + ",";
   json += "\"todayCnt\":" + String(tCnt) + ",";
   json += "\"todayMin\":" + String(tMin) + ",";
@@ -396,7 +390,6 @@ void WebPortalManager::handleSaveConfig() {
   if (server->hasArg("bri")) config->data.brightness = constrain(server->arg("bri").toInt(), 30, 255);
   if (server->hasArg("thm")) config->data.theme = constrain(server->arg("thm").toInt(), 0, 4);
   if (server->hasArg("cthm")) config->data.clockTheme = constrain(server->arg("cthm").toInt(), 0, 1);
-  if (server->hasArg("hchm")) config->data.hourlyChime = (server->arg("hchm") == "1");
   if (server->hasArg("schm")) config->data.scheduleMode = (server->arg("schm") == "1");
 
   config->save();

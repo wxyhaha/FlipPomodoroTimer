@@ -72,20 +72,22 @@ public:
   bool checkThemeButtonClick(int16_t x, int16_t y) const;
   int checkStatsControlClick(int16_t x, int16_t y) const;
   void triggerClockPetHappy();
-  void triggerHourlyChimeAnim();
   void toggleClockDemo();
   void stopClockDemo() { clockDemoMode = false; }
   bool isClockDemoActive() const { return clockDemoMode; }
   bool isAnimating() const { return rotating; }
   void forceRedraw() { needsRedraw = true; }
+  void setWifiSafePclk(bool safe);
 
 private:
   Arduino_XCA9554SWSPI *expander = nullptr;
   Arduino_RGB_Display *display = nullptr;
   Arduino_Canvas *gfx = nullptr;
   UIMode currentMode = UI_MODE_POMODORO;
+  UIMode lastMainMode = UI_MODE_POMODORO;
   bool manualScreenOff = false;
   bool panelOutputOff = false;
+  bool wifiSafePclkActive = false;
   uint8_t currentRotation = 0;
   bool needsRedraw = true;
   TimerState lastState = STATE_IDLE;
@@ -110,8 +112,6 @@ private:
   ScheduleUIState schedState;
   ScheduleUIState lastSchedState;
   unsigned long petHappyUntilMs = 0;
-  unsigned long hourlyChimeStartMs = 0;
-  bool hourlyChimeActive = false;
   bool clockDemoMode = false;
   unsigned long clockDemoStartMs = 0;
   float yarnX = 32.0f;

@@ -17,10 +17,12 @@ struct UiRect {
 class FramePresenter {
 public:
   bool begin(Arduino_ESP32RGBPanel *panel);
-  bool present(const uint16_t *canvas, uint8_t rotation, UiRect dirty);
+  bool present(const uint16_t *canvas, uint8_t rotation, UiRect dirty, bool keepSynced = true);
   bool presentRotated(const uint16_t *canvas, float angleDegrees);
   bool prepareAnimation(const uint16_t *canvas);
   void endAnimation();
+  bool setPclkHz(uint32_t hz, bool restartAfter = false);
+  void restartPanel();
   void report();
 private:
   esp_lcd_panel_handle_t handle = nullptr;
@@ -31,10 +33,13 @@ private:
   bool buffersDiverged = false;
   uint32_t consecutiveTimeouts = 0;
   unsigned long recoveryRetryAt = 0;
+  uint32_t currentPclkHz = 16000000UL;
+  uint32_t lastReportedVsync = 0;
   uint16_t *animationTexture = nullptr;
   int textureSize = 0;
   uint32_t lastRenderUs = 0, lastWaitUs = 0;
-  uint32_t swaps = 0, timeouts = 0, lastReport = 0;
+  uint32_t swaps = 0, timeouts = 0;
+  unsigned long lastReport = 0;
   static bool IRAM_ATTR onVsync(esp_lcd_panel_handle_t,
       const esp_lcd_rgb_panel_event_data_t *, void *context);
   static bool IRAM_ATTR onFrameComplete(esp_lcd_panel_handle_t,

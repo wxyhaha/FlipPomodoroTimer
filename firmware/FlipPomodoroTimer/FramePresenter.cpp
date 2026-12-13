@@ -25,29 +25,35 @@ bool FramePresenter::begin(Arduino_ESP32RGBPanel *panel) {
   callbacks.on_vsync = onVsync;
   callbacks.on_frame_buf_complete = onFrameComplete;
   if (esp_lcd_rgb_panel_register_event_callbacks(handle, &callbacks, this) != ESP_OK) return false;
-  Serial.println("[UI] RGB double buffer enabled; 20-line bounce buffers (12MHz); driver frame-release fence");
+  currentPclkHz = 16000000UL;
+  lastReportedVsync = vsyncCount;
+  lastReport = millis();
+  Serial.println("[UI] RGB double buffer enabled; 20-line bounce buffers (16MHz); driver frame-release fence");
   return true;
 }
 
 bool FramePresenter::swap(UiRect dirty, bool synchronize) {
+  uint32_t startCount = frameCompleteCount;
+  unsigned long startMs = millis();
+  uint32_t waitStart = micros();
   if (esp_lcd_panel_draw_bitmap(handle, 0, 0, 480, 480, back) != ESP_OK) {
     healthy = false;
     recoveryRetryAt = millis() + 3000;
     Serial.println("[UI] RGB frame submission failed; schedule recovery");
     return false;
   }
-  uint32_t startCount = frameCompleteCount, startMs = millis(), waitStart = micros();
   while (static_cast<uint32_t>(frameCompleteCount - startCount) < 1) {
     if (millis() - startMs > 150) {
       ++timeouts;
       ++consecutiveTimeouts;
       buffersDiverged = true;
+      esp_lcd_rgb_panel_restart(handle);
       if (consecutiveTimeouts >= 5) {
         healthy = false;
         recoveryRetryAt = millis() + 3000;
         Serial.println("[UI] repeated frame-release timeouts; pause swaps for 3s");
       } else {
-        Serial.println("[UI] frame-release timeout; skip swap and resync next frame");
+        Serial.println("[UI] frame-release timeout; restart DMA and resync next frame");
       }
       return false;
     }
@@ -67,12 +73,13 @@ bool FramePresenter::swap(UiRect dirty, bool synchronize) {
   return true;
 }
 
-bool FramePresenter::present(const uint16_t *canvas, uint8_t rotation, UiRect dirty) {
+bool FramePresenter::present(const uint16_t *canvas, uint8_t rotation, UiRect dirty, bool keepSynced) {
   if (!healthy) {
     if (millis() < recoveryRetryAt) return false;
     healthy = true;
     consecutiveTimeouts = 0;
     buffersDiverged = true;
+    if (handle) esp_lcd_rgb_panel_restart(handle);
     Serial.println("[UI] attempting display recovery");
   }
   if (dirty.empty()) return false;
@@ -98,7 +105,7 @@ bool FramePresenter::present(const uint16_t *canvas, uint8_t rotation, UiRect di
       dirty.right - dirty.x, dirty.bottom - dirty.y);
   else physical.include(dirty.y, 480 - dirty.right,
       dirty.bottom - dirty.y, dirty.right - dirty.x);
-  return swap(physical);
+  return swap(physical, keepSynced);
 }
 
 bool FramePresenter::prepareAnimation(const uint16_t *canvas) {
@@ -161,9 +168,30 @@ bool FramePresenter::presentRotated(const uint16_t *canvas, float degrees) {
   return swap(full, false);
 }
 
+bool FramePresenter::setPclkHz(uint32_t hz, bool restartAfter) {
+  if (!handle || hz == currentPclkHz) return true;
+  if (esp_lcd_rgb_panel_set_pclk(handle, hz) != ESP_OK) return false;
+  currentPclkHz = hz;
+  if (restartAfter) esp_lcd_rgb_panel_restart(handle);
+  Serial.printf("[UI] RGB PCLK -> %lu Hz%s\n",
+      static_cast<unsigned long>(hz), restartAfter ? " (restart)" : "");
+  return true;
+}
+
+void FramePresenter::restartPanel() {
+  if (handle) esp_lcd_rgb_panel_restart(handle);
+}
+
 void FramePresenter::report() {
-  if (millis() - lastReport < 10000) return;
-  lastReport = millis();
-  Serial.printf("[UI] sync swaps=%lu timeouts=%lu healthy=%u\n",
-      static_cast<unsigned long>(swaps), static_cast<unsigned long>(timeouts), healthy);
+  unsigned long now = millis();
+  unsigned long elapsed = now - lastReport;
+  if (elapsed < 10000) return;
+  uint32_t curVsync = vsyncCount;
+  uint32_t deltaVsync = curVsync - lastReportedVsync;
+  lastReportedVsync = curVsync;
+  lastReport = now;
+  float vsyncHz = elapsed > 0 ? (static_cast<float>(deltaVsync) * 1000.0f / static_cast<float>(elapsed)) : 0.0f;
+  Serial.printf("[UI] sync swaps=%lu timeouts=%lu vsync=%.1fHz pclk=%.1fMHz healthy=%u\n",
+      static_cast<unsigned long>(swaps), static_cast<unsigned long>(timeouts),
+      vsyncHz, static_cast<float>(currentPclkHz) / 1000000.0f, healthy);
 }

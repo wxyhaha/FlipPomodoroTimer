@@ -24,20 +24,23 @@ bool Arduino_XCA9554SWSPI::begin(int32_t, int8_t)
     writeRegister(XCA9554_OUTPUT_PORT_REG, &d, 1); // all low
     output_buf = 0;
 
+    // Drive SPI idle HIGH before switching outputs on and pulsing LCD_RST,
+    // avoiding floating SPI lines during soft-reboot reset recovery.
+    this->digitalWrite(_cs, 1);
+    this->digitalWrite(_sck, 1);
+    this->digitalWrite(_mosi, 1);
+    this->pinMode(_cs, OUTPUT);
+    this->pinMode(_sck, OUTPUT);
+    this->pinMode(_mosi, OUTPUT);
+
     if (_rst != GFX_NOT_DEFINED)
     {
-      this->pinMode(_rst, OUTPUT);
       this->digitalWrite(_rst, 0);
-      delay(10);
+      this->pinMode(_rst, OUTPUT);
+      delay(20);
       this->digitalWrite(_rst, 1);
-      delay(100);
+      delay(120);
     }
-    this->pinMode(_cs, OUTPUT);
-    this->digitalWrite(_cs, 1);
-    this->pinMode(_sck, OUTPUT);
-    this->digitalWrite(_sck, 1);
-    this->pinMode(_mosi, OUTPUT);
-    this->digitalWrite(_mosi, 1);
   }
   else
   {

@@ -102,6 +102,8 @@ bool DisplayUI::init() {
       BOARD_LCD_WIDTH, BOARD_LCD_HEIGHT, panel, 0, false,
       expander, GFX_NOT_DEFINED, st7701_type1_init_operations, sizeof(st7701_type1_init_operations));
   if (!display->begin()) return false;
+  // Re-apply 400kHz I2C clock because Arduino_XCA9554SWSPI::begin() invokes Wire.begin().
+  Wire.setClock(400000);
   if (!presenter.begin(panel)) return false;
   gfx = new UiCanvas();
   if (!gfx->begin()) {
@@ -131,6 +133,9 @@ bool DisplayUI::init() {
 }
 
 void DisplayUI::setMode(UIMode mode) {
+  if (mode == UI_MODE_POMODORO || mode == UI_MODE_CLOCK) {
+    lastMainMode = mode;
+  }
   if (currentMode != mode) {
     currentMode = mode;
     needsRedraw = true;
@@ -156,6 +161,12 @@ void DisplayUI::setPanelOutputOff(bool off, PowerManager &power) {
   }
   panelOutputOff = off;
   if (!off) needsRedraw = true;
+}
+
+void DisplayUI::setWifiSafePclk(bool safe) {
+  if (!isReady || wifiSafePclkActive == safe) return;
+  wifiSafePclkActive = safe;
+  presenter.setPclkHz(safe ? 12000000UL : 16000000UL, !safe);
 }
 
 void DisplayUI::setRotation(uint8_t r) {
@@ -186,9 +197,12 @@ void DisplayUI::setRotation(uint8_t r) {
 int DisplayUI::checkBadgeClick(int16_t x, int16_t y) const {
   if (y >= 8 && y < 64) {
     if (x >= 16 && x < 72) {
+      if (currentMode == UI_MODE_STATS) return lastMainMode;
       return (currentMode == UI_MODE_POMODORO) ? UI_MODE_CLOCK : UI_MODE_POMODORO;
     }
-    if (x >= 82 && x < 138) return UI_MODE_STATS;
+    if (x >= 82 && x < 138) {
+      return (currentMode == UI_MODE_STATS) ? lastMainMode : UI_MODE_STATS;
+    }
   }
   return -1;
 }
@@ -250,7 +264,7 @@ void DisplayUI::showBootScreen() {
   centeredText("正在就绪…", 292, 1, kMuted);
   UiRect frame;
   frame.full();
-  presenter.present(gfx->getFramebuffer(), currentRotation, frame);
+  presenter.present(gfx->getFramebuffer(), currentRotation, frame, false);
 }
 
 void DisplayUI::drawHourglass(int x, int y, int size, uint16_t color) {
@@ -385,10 +399,11 @@ void DisplayUI::drawHeader(const PowerManager &power, const RTCManager &rtc) {
   bool timer = currentMode == UI_MODE_POMODORO;
   bool statsMode = currentMode == UI_MODE_STATS;
 
-  // 左一：番茄钟 <-> 时钟 合并切换按钮（方案 B：显示点击后将前往的目标图标）
+  // 左一：番茄钟 <-> 时钟 合并切换按钮（在统计页时显示并跳回进入前的来源页）
+  bool showClockIcon = timer || (statsMode && lastMainMode == UI_MODE_CLOCK);
   gfx->fillCircle(44, 36, 20, statsMode ? 0x1082 : 0x0125);
-  if (timer) {
-    drawClockIcon(44, 36, 26, kIce);
+  if (showClockIcon) {
+    drawClockIcon(44, 36, 26, statsMode ? kMuted : kIce);
   } else {
     drawHourglass(44, 36, 24, statsMode ? kMuted : kIce);
   }
@@ -993,7 +1008,7 @@ void DisplayUI::render(const PomodoroEngine &engine, const IMUSensor &imu,
   dirty = UiRect();
   if (currentMode == UI_MODE_CLOCK) {
     renderClockPage(imu, power, rtc, stats, config, full);
-    presenter.present(gfx->getFramebuffer(), currentRotation, dirty);
+    presenter.present(gfx->getFramebuffer(), currentRotation, dirty, false);
     lastTheme = config.data.theme < 5 ? config.data.theme : 0;
     contentReady = true;
     return;

@@ -542,28 +542,6 @@ void drawMistMountains(uint16_t *fb, const RGB &botC, float warmth, int pxShift,
   }
 }
 
-void drawAlphaRing(uint16_t *fb, int cx, int cy, float radius, float thickness, uint16_t color, uint8_t maxAlpha) {
-  if (maxAlpha == 0 || radius <= 2.0f) return;
-  int rOuter = static_cast<int>(ceilf(radius + thickness + 1.0f));
-  int y0 = max(60, cy - rOuter);
-  int y1 = min(479, cy + rOuter);
-  int x0 = max(0, cx - rOuter);
-  int x1 = min(479, cx + rOuter);
-  for (int y = y0; y <= y1; ++y) {
-    float dy = static_cast<float>(y - cy);
-    uint16_t *row = fb + y * 480;
-    for (int x = x0; x <= x1; ++x) {
-      float dx = static_cast<float>(x - cx);
-      float dist = fabsf(sqrtf(dx * dx + dy * dy) - radius);
-      if (dist < thickness) {
-        float f = 1.0f - dist / thickness;
-        uint8_t a = static_cast<uint8_t>(f * f * maxAlpha);
-        if (a > 2) row[x] = blend565(row[x], color, a);
-      }
-    }
-  }
-}
-
 // ============================================================================
 // 像素小猫全屏时间小世界绘制器 (120 x 120 逻辑像素 -> 480 x 480 全屏 4x 放大)
 // ============================================================================
@@ -636,7 +614,7 @@ CatPeriod getCatPeriod(uint8_t hour, bool timeValid) {
   return CAT_SLEEP;
 }
 
-void drawPixelCatSprite(int cx, int cy, CatPeriod period, bool happy, bool chimeAnim,
+void drawPixelCatSprite(int cx, int cy, CatPeriod period, bool happy,
                         bool blink, int tailSwing, int eyeShiftX, unsigned long now) {
   const uint16_t furMain  = rgb565(242, 162,  76);
   const uint16_t furLight = rgb565(255, 198, 122);
@@ -647,7 +625,7 @@ void drawPixelCatSprite(int cx, int cy, CatPeriod period, bool happy, bool chime
   const uint16_t eyeCol   = rgb565( 34,  22,  18);
   const uint16_t blush    = rgb565(255, 138, 148);
 
-  const bool excited = happy || chimeAnim;
+  const bool excited = happy;
 
   if (period == CAT_SLEEP && !excited) {
     // 深夜蜷在柔软猫窝里睡觉，带轻微呼吸起伏
@@ -801,11 +779,6 @@ void drawPixelCatSprite(int cx, int cy, CatPeriod period, bool happy, bool chime
     if (happy) {
       sHeart(cx - 10, hcy + floatY, rgb565(255, 95, 130));
       sHeart(cx + 10, hcy + floatY + 1, rgb565(255, 140, 170));
-    }
-    if (chimeAnim) {
-      uint16_t nCol = rgb565(255, 220, 110);
-      const int8_t note[][2] = {{11,-7},{12,-7},{12,-8},{12,-9},{12,-10},{13,-10},{14,-9}};
-      for (auto &p : note) spx(cx + p[0], hcy + p[1] + (floatY + 9), nCol);
     }
   } else if (blink || period == CAT_MORNING) {
     sRect(cx - 5, hcy, cx - 3, hcy + 1, eyeCol);
@@ -962,12 +935,6 @@ void DisplayUI::triggerClockPetHappy() {
   lastClockAnimMs = 0;
 }
 
-void DisplayUI::triggerHourlyChimeAnim() {
-  hourlyChimeStartMs = millis();
-  hourlyChimeActive = true;
-  lastClockAnimMs = 0;
-}
-
 void DisplayUI::drawClockStyleButton(uint8_t clockTheme) {
   const int cx = 444, cy = 444;
   gfx->fillCircle(cx, cy, 22, 0x0125);
@@ -996,11 +963,6 @@ bool DisplayUI::clockNeedsAnimTick(const IMUSensor &imu, const RTCManager &rtc, 
     return false;
   }
   unsigned long now = millis();
-
-  if (hourlyChimeActive && (now - hourlyChimeStartMs >= 3200UL)) {
-    hourlyChimeActive = false;
-    needsRedraw = true;
-  }
 
   uint8_t cTheme = config.data.clockTheme < 2 ? config.data.clockTheme : 0;
   uint8_t effHour = rtc.timeValid ? rtc.getHour() : 22;
@@ -1038,7 +1000,7 @@ bool DisplayUI::clockNeedsAnimTick(const IMUSensor &imu, const RTCManager &rtc, 
   }
 
   // 自适应节能帧率：活跃动效/演示模式 ~18fps (55ms，避免过度占用 PSRAM 带宽引发 RGB 频闪)，静止小猫 ~2fps (500ms)，静止极简天象 1fps
-  bool highFps = clockDemoMode || hourlyChimeActive || happyActive || skyTilting ||
+  bool highFps = clockDemoMode || happyActive || skyTilting ||
                  (cTheme == CLOCK_STYLE_SKY && meteorActive);
   unsigned long interval = highFps ? 55UL : (cTheme == CLOCK_STYLE_PIXEL_CAT ? 500UL : 1000UL);
   if (now - lastClockAnimMs >= interval) {
@@ -1071,7 +1033,6 @@ void DisplayUI::renderClockPage(const IMUSensor &imu, const PowerManager &power,
     second = static_cast<uint8_t>((now / 1000UL) % 60UL);
   }
   const float hourF = hour + minute / 60.0f;
-  const bool chimeActive = hourlyChimeActive && (now - hourlyChimeStartMs < 3200UL);
 
   if (cTheme == CLOCK_STYLE_SKY) {
     // ========================================================================
@@ -1186,19 +1147,6 @@ void DisplayUI::renderClockPage(const IMUSensor &imu, const PowerManager &power,
 
     // 4. 底部三层分形雾化远山剪影（形成天际纵深感）
     drawMistMountains(fb, botC, warmth, pxShift, isNight);
-
-    // 5. 整点星光涟漪动效
-    if (chimeActive) {
-      float p = static_cast<float>(now - hourlyChimeStartMs) / 3200.0f;
-      for (int ring = 0; ring < 2; ++ring) {
-        float rp = p - ring * 0.22f;
-        if (rp > 0.0f && rp < 1.0f) {
-          float radius = 36.0f + rp * 215.0f;
-          uint8_t alpha = static_cast<uint8_t>((1.0f - rp) * (1.0f - rp) * 190.0f);
-          drawAlphaRing(fb, 240, 224, radius, 4.5f, ring == 0 ? kCyan : kGold, alpha);
-        }
-      }
-    }
 
     // 5. 透明叠加大号时间（y=165 上下居中）、秒数与日期星期
     char timeBuf[16];
@@ -1333,15 +1281,6 @@ void DisplayUI::renderClockPage(const IMUSensor &imu, const PowerManager &power,
       }
     }
 
-    // 整点窗景柔和金色微光
-    if (chimeActive) {
-      float p = static_cast<float>(now - hourlyChimeStartMs) / 3200.0f;
-      uint8_t glowA = static_cast<uint8_t>(sinf(p * kPi) * 85.0f);
-      for (int y = wy0; y < wy1; ++y)
-        for (int x = wx0; x < wx1; ++x)
-          spxBlend(x, y, kGold, glowA);
-    }
-
     // 3. 通透无遮挡全景落地窗 + 两侧弧形束起窗帘（带小绑带）+ 宽大木质窗台
     uint16_t frameC = (period == CAT_SLEEP) ? rgb565(64, 58, 76) : rgb565(156, 118, 84);
     uint16_t frameHi = (period == CAT_SLEEP) ? rgb565(82, 74, 96) : rgb565(186, 146, 106);
@@ -1363,7 +1302,7 @@ void DisplayUI::renderClockPage(const IMUSensor &imu, const PowerManager &power,
         sRect(wx1 - cw, y, wx1, y + 1, tieCol);
       }
     }
-    uint16_t borderC = chimeActive ? kGold : frameC;
+    uint16_t borderC = frameC;
     sRect(wx0 - 1, wy0 - 1, wx1 + 1, wy0 + 1, borderC);
     sRect(wx0 - 1, wy0, wx0 + 1, wy1, borderC);
     sRect(wx1 - 1, wy0, wx1 + 1, wy1, borderC);
@@ -1445,7 +1384,7 @@ void DisplayUI::renderClockPage(const IMUSensor &imu, const PowerManager &power,
     int tailSwing = ((now / 900UL) % 2 == 0) ? 0 : 1;
     int eyeShift = 0;
 
-    if (period == CAT_SLEEP && !happy && !chimeActive) {
+    if (period == CAT_SLEEP && !happy) {
       sRect(50, 96, 58, 108, rgb565(68, 48, 38));
       for (int y = 82; y < 100; ++y) {
         for (int x = 42; x < 67; ++x) {
@@ -1458,7 +1397,7 @@ void DisplayUI::renderClockPage(const IMUSensor &imu, const PowerManager &power,
       }
       sRect(53, 92, 55, 96, rgb565(180, 150, 95));
       sRect(51, 88, 57, 92, rgb565(255, 225, 130));
-      drawPixelCatSprite(84, 101, CAT_SLEEP, false, false, false, 0, 0, now);
+      drawPixelCatSprite(84, 101, CAT_SLEEP, false, false, 0, 0, now);
     } else {
       sRect(58, 89, 110, 92, desk565);
       sRect(58, 92, 110, 94, deskDark565);
@@ -1482,7 +1421,7 @@ void DisplayUI::renderClockPage(const IMUSensor &imu, const PowerManager &power,
         sRect(73, 87, 74, 89, rgb565(180, 175, 165));
       }
 
-      if (lampOn || chimeActive) {
+      if (lampOn) {
         for (int y = 71; y < 91; ++y) {
           for (int x = 90; x < 110; ++x) {
             float dist = hypotf(x - 101.0f, y - 80.0f);
@@ -1495,9 +1434,9 @@ void DisplayUI::renderClockPage(const IMUSensor &imu, const PowerManager &power,
       }
       sRect(99, 88, 104, 89, rgb565(120, 125, 138));
       sRect(101, 82, 102, 88, rgb565(150, 155, 168));
-      sRect(98, 79, 104, 82, (lampOn || chimeActive) ? rgb565(255, 225, 130) : rgb565(165, 175, 190));
+      sRect(98, 79, 104, 82, lampOn ? rgb565(255, 225, 130) : rgb565(165, 175, 190));
 
-      drawPixelCatSprite(84, 81, period, happy, chimeActive, blink, tailSwing, eyeShift, now);
+      drawPixelCatSprite(84, 81, period, happy, blink, tailSwing, eyeShift, now);
     }
 
     blitPixelScene4x(fb);

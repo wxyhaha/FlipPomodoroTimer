@@ -115,6 +115,8 @@ bool stableVbusIn = false;
 bool candidateVbusIn = false;
 unsigned long vbusCandidateSince = 0;
 constexpr unsigned long USB_MODE_DEBOUNCE_MS = 1000;
+bool bootSyncPending = false;
+unsigned long bootSyncDueMs = 0;
 
 void applyRuntimeConfig() {
   power.setUserBrightness(config.data.brightness);
@@ -152,6 +154,8 @@ void updateUsbMode(unsigned long now) {
 
 void setup() {
   Serial.begin(115200);
+  pinMode(BOARD_LCD_BACKLIGHT, OUTPUT);
+  digitalWrite(BOARD_LCD_BACKLIGHT, HIGH); // 硬件反相：HIGH 熄灭，避免初始化过程闪屏
   delay(300);
 
   Serial.println("\n==================================================");
@@ -162,8 +166,9 @@ void setup() {
   config.begin(WIFI_SSID, WIFI_PASS);
   stats.begin();
 
-  // 1. 初始化 I2C 总线
+  // 1. 初始化 I2C 总线 (400kHz Fast Mode)
   Wire.begin(BOARD_I2C_SDA, BOARD_I2C_SCL);
+  Wire.setClock(400000);
 
   // 2. 初始化显示屏 (原生全中文支持，480x480 RGB)
   Serial.print("Init Display... ");
@@ -183,11 +188,14 @@ void setup() {
     Serial.println("FAILED!");
   }
 
-  // 4. 初始化硬件 RTC 并启动后台异步 Wi-Fi NTP 校时（开机零阻塞）
+  // 4. 初始化硬件 RTC 并预约延迟后台异步 Wi-Fi NTP 校时（避开首屏初始化高峰）
   Serial.print("Init RTC & Async WiFi NTP... ");
   if (rtc.init()) {
     Serial.println("OK");
-    rtc.startAsyncSync(config.data.wifiSsid, config.data.wifiPass, config.data.timezoneOffsetHours, 10000);
+    if (config.data.wifiSsid[0] != '\0') {
+      bootSyncPending = true;
+      bootSyncDueMs = millis() + 2000UL;
+    }
   } else {
     Serial.println("FAILED!");
   }
@@ -257,9 +265,16 @@ void loop() {
     engine.reset();
     Serial.println("[SCHED] Schedule updated from Web portal");
   }
-  if ((portal.consumeSyncRequested() || rtc.shouldPeriodicResync(now)) && !portal.isActive()) {
+  if (bootSyncPending && !portal.isActive() && static_cast<long>(now - bootSyncDueMs) >= 0) {
+    bootSyncPending = false;
+    ui.setWifiSafePclk(true);
     rtc.startAsyncSync(config.data.wifiSsid, config.data.wifiPass, config.data.timezoneOffsetHours, 10000);
   }
+  if ((portal.consumeSyncRequested() || rtc.shouldPeriodicResync(now)) && !portal.isActive()) {
+    ui.setWifiSafePclk(true);
+    rtc.startAsyncSync(config.data.wifiSsid, config.data.wifiPass, config.data.timezoneOffsetHours, 10000);
+  }
+  ui.setWifiSafePclk(rtc.syncInProgress || portal.isActive());
 
   TimerState stateAtLoopStart = engine.state;
   uint8_t faceAtLoopStart = engine.activeFace;
@@ -285,10 +300,7 @@ void loop() {
     if (c == '\n' || c == '\r') {
       command[commandLength] = 0;
       if (!strcmp(command, "AUDIO_TEST")) audio.playTest();
-      else if (!strcmp(command, "CHIME_TEST")) {
-        ui.triggerHourlyChimeAnim();
-        audio.playHourlyChime();
-      } else if (!strcmp(command, "DEMO_DAY")) {
+      else if (!strcmp(command, "DEMO_DAY")) {
         ui.setMode(UI_MODE_CLOCK);
         ui.toggleClockDemo();
       }
@@ -308,31 +320,8 @@ void loop() {
   bool previousStableVbus = stableVbusIn;
   updateUsbMode(now);
 
-  // 3. 推进硬件 RTC 时间走时 & 时钟页整点报时仪式（22:00-07:00 夜间免打扰仅视觉动效）
+  // 3. 推进硬件 RTC 时间走时
   rtc.update(now);
-  static uint64_t lastChimeHourKey = 0;
-  static bool chimeBootSettled = false;
-  if (rtc.timeValid) {
-    uint64_t hourKey = static_cast<uint64_t>(rtc.getDateYyyyMmDd()) * 100ULL + rtc.getHour();
-    if (!chimeBootSettled) {
-      chimeBootSettled = true;
-      if (rtc.getMinute() == 0 && rtc.getSecond() <= 3) lastChimeHourKey = hourKey;
-    } else if (rtc.getMinute() == 0 && rtc.getSecond() <= 2 && hourKey != lastChimeHourKey) {
-      lastChimeHourKey = hourKey;
-      if (config.data.hourlyChime && ui.getMode() == UI_MODE_CLOCK &&
-          !ui.isManualScreenOff() && !ui.isPanelOutputOff()) {
-        uint8_t h = rtc.getHour();
-        bool quietNight = (h >= 22 || h < 7);
-        ui.triggerHourlyChimeAnim();
-        if (!quietNight) {
-          audio.playHourlyChime();
-          Serial.printf("[CLOCK] Hourly chime triggered (%02u:00)\n", h);
-        } else {
-          Serial.printf("[CLOCK] Hourly visual-only chime (quiet night %02u:00)\n", h);
-        }
-      }
-    }
-  }
 
   // 3.5 日程模式调度检查（仅在日程模式且处于番茄钟/日程页时触发）
   if (config.data.scheduleMode && ui.getMode() == UI_MODE_POMODORO && rtc.timeValid) {
@@ -502,8 +491,13 @@ void loop() {
       audio.playClickTone();
       Serial.printf("[UI] Clock 24h demo -> %s\n", ui.isClockDemoActive() ? "ON" : "OFF");
     } else if (ui.checkPortalButtonClick(input.lastTapX, input.lastTapY) && !input.lastTapFromButton) {
-      if (portal.isActive()) portal.stop();
-      else portal.start();
+      if (portal.isActive()) {
+        portal.stop();
+      } else {
+        ui.setWifiSafePclk(true);
+        portal.start();
+      }
+      ui.setWifiSafePclk(rtc.syncInProgress || portal.isActive());
       audio.playClickTone();
     } else if (ui.checkThemeButtonClick(input.lastTapX, input.lastTapY) && !input.lastTapFromButton) {
       config.data.theme = (config.data.theme + 1) % 5;
@@ -582,18 +576,7 @@ void loop() {
     }
   }
 
-  // 8. 暂停时背光微暗节能，恢复时还原亮度
-  if (!ui.isManualScreenOff() && !ui.isPanelOutputOff()) {
-    bool isPausedNow = (engine.state == STATE_FOCUS_PAUSED || engine.state == STATE_BREAK_PAUSED);
-    bool wasPausedBefore = (stateAtLoopStart == STATE_FOCUS_PAUSED || stateAtLoopStart == STATE_BREAK_PAUSED);
-    if (isPausedNow && !wasPausedBefore) {
-      power.dimForPause();
-    } else if (!isPausedNow && wasPausedBefore) {
-      power.restoreFromFlipUp();
-    }
-  }
-
-  // 9. 完成后无操作自动息屏
+  // 8. 亮屏期间始终保持当前设定亮度（暂停不再自动降暗）；完成后无操作自动息屏
   static unsigned long completedActivityMs = 0;
   if (engine.state == STATE_COMPLETED) {
     unsigned long autoOffMs = static_cast<unsigned long>(config.data.autoScreenOffSec) * 1000UL;
@@ -607,15 +590,15 @@ void loop() {
     }
   }
 
-  // 10. 熄屏时动态降频省电，亮屏或联网时保持 240MHz
+  // 9. 熄屏时动态降频省电，亮屏或联网时保持 240MHz
   bool shouldLowPower = (ui.isManualScreenOff() || ui.isPanelOutputOff()) &&
                         !portal.isActive() && !rtc.syncInProgress && !ui.isAnimating();
   power.setLowPowerCpu(shouldLowPower);
 
-  // 11. 刷新界面
+  // 10. 刷新界面
   ui.update(engine, imu, power, rtc, stats, config, portal);
 
-  // 12. 周期性串口遥测输出
+  // 11. 周期性串口遥测输出
   if (now - lastTelemetryTime >= 1000) {
     lastTelemetryTime = now;
     unsigned long rem = engine.getRemainingSeconds();

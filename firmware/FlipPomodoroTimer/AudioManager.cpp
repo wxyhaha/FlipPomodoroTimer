@@ -41,7 +41,6 @@ void AudioManager::setVolume(uint8_t volume) {
 
 void AudioManager::playStartTone() { enqueue(Cue::Start); }
 void AudioManager::playCompletionChime() { enqueue(Cue::Completion); }
-void AudioManager::playHourlyChime() { enqueue(Cue::HourlyChime); }
 void AudioManager::playPetTone() { enqueue(Cue::Pet); }
 void AudioManager::playClickTone() { enqueue(Cue::Click); }
 void AudioManager::playTest() { enqueue(Cue::Test); }
@@ -122,7 +121,7 @@ bool AudioManager::playPcm(const int16_t *samples, size_t count, uint32_t id) {
 bool AudioManager::playCue(const Request &request) {
   static const Segment click[] = {{1500,15}};
   if (request.cue == Cue::Click) return sequence(click, 1, request.id);
-  if (request.cue == Cue::Pet || request.cue == Cue::HourlyChime) {
+  if (request.cue == Cue::Pet) {
     // Soft bell/electric-piano harmonic voice with exponential decay
     auto playSoftNote = [&](uint16_t freq, uint16_t durationMs, float gain, float decayRate) -> bool {
       constexpr uint32_t sampleRate = 16000;
@@ -154,16 +153,9 @@ bool AudioManager::playCue(const Request &request) {
       return true;
     };
 
-    if (request.cue == Cue::Pet) {
-      // Gentle playful two-note purr chime: G5 -> C6
-      return playSoftNote(784, 85, 0.42f, 10.0f) &&
-             playSoftNote(1047, 145, 0.46f, 8.5f);
-    }
-    // Hourly chime: soft warm C5 -> E5 -> G5 -> C6 arpeggio (~1.5s)
-    return playSoftNote(523, 280, 0.45f, 4.2f) &&
-           playSoftNote(659, 280, 0.46f, 4.2f) &&
-           playSoftNote(784, 300, 0.48f, 4.0f) &&
-           playSoftNote(1047, 640, 0.52f, 2.8f);
+    // Gentle playful two-note purr chime: G5 -> C6
+    return playSoftNote(784, 85, 0.42f, 10.0f) &&
+           playSoftNote(1047, 145, 0.46f, 8.5f);
   }
   if (request.cue == Cue::Start)
     return playPcm(PianoAudio::kStart, sizeof(PianoAudio::kStart) / sizeof(int16_t), request.id);
@@ -184,7 +176,6 @@ void AudioManager::taskLoop() {
   for (;;) {
     if (xQueueReceive(requests, &request, portMAX_DELAY) != pdTRUE || !current(request.id)) continue;
     const char *name = request.cue == Cue::Completion ? "completion" :
-        request.cue == Cue::HourlyChime ? "hourly-chime" :
         request.cue == Cue::Pet ? "pet" :
         request.cue == Cue::Start ? "start" : request.cue == Cue::Test ? "speaker-test" : "click";
     Serial.printf("[AUDIO] cue=%s begin\n", name);

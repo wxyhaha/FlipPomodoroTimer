@@ -151,13 +151,6 @@ public:
     setBacklight(0);
   }
 
-  void dimForPause() {
-    if (currentBrightness > 0) {
-      uint8_t dimmed = max<uint8_t>(28, userBrightness / 3);
-      setBacklight(dimmed);
-    }
-  }
-
   void restoreFromFlipUp() {
     setBacklight(userBrightness);
   }
